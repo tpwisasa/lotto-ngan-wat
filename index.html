@@ -307,9 +307,36 @@ function pick() {
 /* ---------- sound (all synthesised, no audio files) ---------- */
 let audio = null, master = null, buzzer = null, noise = null, soundOn = true;
 
+// iPhones treat page sounds as background noise and mute them when the silent switch is on.
+// Saying that this page plays media puts it on the normal volume buttons instead.
+let hush = null;                          // silent clip that does the same job on older iPhones
+function claimSpeaker() {
+  const session = navigator.audioSession;
+  if (session) {
+    try { session.type = soundOn ? 'playback' : 'auto'; } catch {}
+    return;
+  }
+  const apple = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (!apple) return;
+  if (!soundOn) { if (hush) hush.pause(); return; }
+  if (!hush) {
+    const n = 4000, wav = new DataView(new ArrayBuffer(44 + n));     // half a second, 8-bit, 8 kHz
+    const text = (at, word) => [...word].forEach((ch, i) => wav.setUint8(at + i, ch.charCodeAt(0)));
+    text(0, 'RIFF'); wav.setUint32(4, 36 + n, true); text(8, 'WAVEfmt '); wav.setUint32(16, 16, true);
+    wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, 8000, true); wav.setUint32(28, 8000, true);
+    wav.setUint16(32, 1, true); wav.setUint16(34, 8, true); text(36, 'data'); wav.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) wav.setUint8(44 + i, 128);
+    hush = new Audio(URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })));
+    hush.loop = true;
+    hush.setAttribute('playsinline', '');
+  }
+  hush.play().catch(() => {});
+}
+
 function wakeAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
+  claimSpeaker();
   if (!audio) {
     audio = new AC();
     master = audio.createGain();
@@ -318,7 +345,7 @@ function wakeAudio() {
     master.connect(limiter).connect(audio.destination);
     buildChannels();
   }
-  if (audio.state === 'suspended') audio.resume();
+  if (audio.state !== 'running') audio.resume().catch(() => {});   // 'suspended', or 'interrupted' after a call or a locked screen
 }
 
 // ---- building blocks for short sounds
@@ -1255,11 +1282,15 @@ for (const input of $('modes').querySelectorAll('input')) {
 $('sound').addEventListener('click', () => {
   soundOn = !soundOn;
   if (master) master.gain.value = soundOn ? 1 : 0;
+  if (soundOn) wakeAudio(); else claimSpeaker();
   $('sound').setAttribute('aria-pressed', soundOn);
 });
 // the animation pauses in a hidden tab, so the sound has to pause too
 document.addEventListener('visibilitychange', () => {
-  if (audio) document.hidden ? audio.suspend() : audio.resume();
+  if (!audio) return;
+  if (document.hidden) { audio.suspend().catch(() => {}); if (hush) hush.pause(); }
+  else if (soundOn) wakeAudio();
+  else audio.resume().catch(() => {});
 });
 addEventListener('keydown', e => {        // space bar also spins
   if (e.code === 'Space' && !e.repeat && !e.target.closest('button')) { e.preventDefault(); spin(); }
